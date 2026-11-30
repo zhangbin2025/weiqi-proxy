@@ -1,16 +1,15 @@
 export default {
   async fetch(request, env, ctx) {
-    // CORS 预检：放行所有允许透传的请求头（与 buildOutboundHeaders 同源，
-    // 避免预检声明与实际白名单漂移）
+    // CORS 预检：允许客户端声明目标请求头；实际出站字段仍由 buildOutboundHeaders
+    // 剥离代理控制字段后构造，不能直接透传代理自身的请求头。
     if (request.method === 'OPTIONS') {
       return new Response(null, {
         headers: {
           'Access-Control-Allow-Origin': '*',
           'Access-Control-Allow-Methods': 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS',
-          'Access-Control-Allow-Headers': [
-            ...REQUEST_HEADER_PASSTHROUGH,
-            ...Object.keys(PREFIXED_HEADER_MAP),
-          ].join(', '),
+          // web_fetch 的目标请求头通过 X-Target-Header-* 封装，名称可扩展；
+          // 代理不携带浏览器凭据（credentials 未开启），允许客户端声明所需头。
+          'Access-Control-Allow-Headers': request.headers.get('Access-Control-Request-Headers') || '*',
         }
       });
     }
@@ -135,10 +134,9 @@ function isPrivateHost(hostname) {
 // ============ 通用代理：出站请求头透传 ============
 
 /**
- * 可以由请求端直接指定、按原名透传的请求头。
- * 与 Android ProxyHandler / Desktop asset-server 的透传白名单保持一致。
- * 不在白名单内的一律丢弃（含 Host、Connection、CF-* 等），避免把代理自身
- * 的请求头泄漏给目标站点。
+ * 兼容既有请求端直接指定、按原名透传的请求头。
+ * 新的通用 web_fetch 请求头通过 X-Target-Header-{name} 通道传递，见下方实现。
+ * 代理控制字段（Host、Connection、CF-* 等）始终不向目标站点透传。
  */
 const REQUEST_HEADER_PASSTHROUGH = [
   'content-type', 'accept', 'accept-language', 'authorization',
@@ -161,6 +159,7 @@ const PREFIXED_HEADER_MAP = {
 function buildOutboundHeaders(incoming) {
   const headers = {};
 
+  // 兼容既有显式透传头与 X-Referer / X-User-Agent / X-Cookie 约定。
   for (const name of REQUEST_HEADER_PASSTHROUGH) {
     const value = incoming.get(name);
     if (value) headers[name] = value;
@@ -168,6 +167,23 @@ function buildOutboundHeaders(incoming) {
   for (const [prefixed, standard] of Object.entries(PREFIXED_HEADER_MAP)) {
     const value = incoming.get(prefixed);
     if (value) headers[standard] = value;
+  }
+
+  // 通用请求头通道：客户端将任意目标请求头封装为 X-Target-Header-{name}，
+  // 避免浏览器 forbidden-header 限制，也避免把代理自身的 Host / CF / CORS 头透传。
+  const transportPrefix = 'x-target-header-';
+  const forbidden = new Set([
+    'host', 'connection', 'content-length', 'transfer-encoding', 'upgrade',
+    'keep-alive', 'proxy-authorization', 'proxy-authenticate', 'te', 'trailer',
+  ]);
+  for (const [name, value] of incoming.entries()) {
+    if (!name.startsWith(transportPrefix)) continue;
+    const targetName = name.slice(transportPrefix.length);
+    if (!/^[!#$%&'*+.^_`|~0-9a-z-]+$/i.test(targetName)) continue;
+    const lowerName = targetName.toLowerCase();
+    if (forbidden.has(lowerName) || lowerName.startsWith('proxy-')
+      || lowerName.startsWith('cf-') || lowerName.startsWith(transportPrefix)) continue;
+    headers[targetName] = value;
   }
   return headers;
 }

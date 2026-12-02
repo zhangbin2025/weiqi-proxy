@@ -14,10 +14,10 @@ GET|POST|PUT|PATCH|DELETE|HEAD  /?url=<encoded_url>
 - 出站请求头按白名单透传：`Content-Type`、`Accept`、`Accept-Language`、`Authorization`、`AppKey`、`CheckSum`、`AccessToken`、`Nonce`、`CurTime`、`Timestamp`、`UserToken`、`Version`、`Platform`、`UUID`。
 - `Referer` / `User-Agent` / `Cookie` 由请求端用 `X-Referer` / `X-User-Agent` / `X-Cookie` 指定；未指定就不发送，不注入默认值。白名单外的头一律丢弃。
 - 响应头按白名单透传：`Content-Type`、`Content-Disposition`、`Content-Language`、`Content-Range`、`Accept-Ranges`、`ETag`、`Last-Modified`、`Cache-Control`、`Expires`、`Link`，并写入 `Access-Control-Expose-Headers`。
-- 不透传 `Content-Encoding` / `Content-Length` / `Transfer-Encoding`（Workers 已自动解压并全量缓冲），也不透传 `Set-Cookie` / `CF-*` / `Server`。上游未给 `Content-Type` 时不臆造默认值。
+- 不透传 `Content-Encoding` / `Content-Length` / `Transfer-Encoding`（Workers 会自动解压），也不透传 `Set-Cookie` / `CF-*` / `Server`。上游未给 `Content-Type` 时不臆造默认值。
 - `url` 只放行 `http/https`，拒绝环回与私网字面地址（RFC 1918 / 3927 / 5735）；域名解析到私网 IP 的场景由 Cloudflare 平台拦截。
 - CORS 全开（`Access-Control-Allow-Origin: *`），`OPTIONS` 预检直接放行。
-- Workers 全量缓冲、无流式，大文件受平台内存上限约束。
+- 普通资源按字节缓冲透传；`Content-Type: text/event-stream` 的 SSE 响应直接透传 ReadableStream，不做全量缓冲，供 LLM 流式生成等场景使用。
 
 ### WebSocket 信令
 

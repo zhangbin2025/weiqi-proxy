@@ -51,19 +51,31 @@ export default {
 
       const response = await fetch(targetUrl, proxyOptions);
 
-      // 全量按字节透传：不做 text() 的 UTF-8 解码/重编码往返。
-      // Workers 的 fetch 已自动解压上游 gzip/br，这里拿到的是解压后的原始
-      // 字节；HTML / JSON / 图片 / PDF / 字体 / wasm / 非 UTF-8 文本一律保真，
-      // 也不需要靠枚举 content-type 来猜哪些是二进制。
-      const data = await response.arrayBuffer();
+      const headers = buildResponseHeaders(response.headers);
+      const isEventStream = (response.headers.get('content-type') || '')
+        .toLowerCase().includes('text/event-stream');
 
-      // null body 状态码不允许带 body（Response 构造会抛）
+      // SSE 必须直接透传 ReadableStream，不能像普通资源一样 arrayBuffer() 全量缓冲；
+      // 否则浏览器虽然收到 200，仍要等模型生成结束才看到任何内容。
+      if (isEventStream && !NO_BODY_STATUS.has(response.status)) {
+        headers['Cache-Control'] = 'no-cache, no-transform';
+        return new Response(response.body, {
+          status: response.status,
+          statusText: response.statusText,
+          headers,
+        });
+      }
+
+      // 普通资源全量按字节透传：不做 text() 的 UTF-8 解码/重编码往返。
+      // Workers 的 fetch 已自动解压上游 gzip/br，这里拿到的是解压后的原始
+      // 字节；HTML / JSON / 图片 / PDF / 字体 / wasm / 非 UTF-8 文本一律保真。
+      const data = await response.arrayBuffer();
       const body = NO_BODY_STATUS.has(response.status) ? null : data;
 
       return new Response(body, {
         status: response.status,
         statusText: response.statusText,
-        headers: buildResponseHeaders(response.headers),
+        headers,
       });
     } catch (error) {
       return jsonError(error.message, 500);
@@ -198,8 +210,8 @@ const NO_BODY_STATUS = new Set([204, 205, 304]);
  *
  * 刻意不透传以下两类，因为 Workers 运行时已让它们失效：
  *  1. 编码/长度类（content-encoding / content-length / transfer-encoding）：
- *     fetch 自动解压 gzip/br，且本代理全量缓冲响应；透传会让浏览器二次
- *     解压、或拿到与解压后字节不符的长度。实际长度由平台按最终 body 重算。
+ *     fetch 自动解压 gzip/br；普通响应会全量缓冲，SSE 则直接透传流。
+ *     透传编码/长度会导致二次解压或长度不符，因此统一不转发这些头。
  *  2. hop-by-hop / 会话 / 平台内部头（connection / set-cookie / cf-* / server）：
  *     跨站 set-cookie 不生效且会泄漏上游会话；其余属传输层而非资源语义。
  *

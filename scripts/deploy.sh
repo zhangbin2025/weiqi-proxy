@@ -15,15 +15,13 @@ fi
 if [[ -n "$ENV_FILE" && -f "$ENV_FILE" ]]; then
   # shellcheck disable=SC1090
   source "$ENV_FILE"
-  unset R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_ACCOUNT_ID
-elif [[ -f .env ]]; then
+fi
+if [[ -z "${CLOUDFLARE_API_TOKEN:-}" && -f .env ]]; then
   # Backward compatibility for standalone installations.
   # shellcheck disable=SC1091
   source .env
-else
-  echo "Cloudflare credentials not found. Configure ~/.config/weiqi-dev/.env." >&2
-  exit 1
 fi
+unset R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_ACCOUNT_ID
 
 : "${CLOUDFLARE_API_TOKEN:?Set CLOUDFLARE_API_TOKEN in the shared Cloudflare env file}"
 if [[ $# -eq 0 ]]; then set -- deploy; fi

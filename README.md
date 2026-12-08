@@ -32,12 +32,13 @@ GET|POST|PUT|PATCH|DELETE|HEAD  /?url=<encoded_url>
 
 ## 部署
 
-需要 Node.js 18+、wrangler CLI、Cloudflare 账户。
+需要 Node.js 18+、Cloudflare 账户。统一开发环境会自动使用宿主机 `~/.config/weiqi-dev/.env`（容器内为 `/run/secrets/cloudflare.env`），不需要在本项目重复保存 Token。
 
 ```bash
-cp .env.example .env      # 填入 CLOUDFLARE_API_TOKEN
-source .env && wrangler deploy
+bash scripts/deploy.sh
 ```
+
+脚本会加载共享配置中的 Cloudflare API Token，并清除不需要的 R2 S3 凭证后再启动 Wrangler。独立环境仍兼容项目根目录的旧 `.env`。
 
 `wrangler.toml` 已声明 `GameRoom` Durable Object（SQLite 免费计划适配）。默认域名形如 `https://<worker-name>.<account-subdomain>.workers.dev`，可在 Cloudflare Dashboard 绑定自定义域名。
 

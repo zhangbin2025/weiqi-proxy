@@ -57,7 +57,7 @@ wrangler secret put TURN_URLS     # 逗号分隔，如 turn:turn.example.com:347
 
 ## 文件
 
-`index.js` 主代码 · `wrangler.toml` 配置 · `.env.example` 变量模板 · `.gitignore` · `README.md` · `LICENSE`
+`index.js` 主代码 · `wrangler.toml` 配置 · `scripts/deploy.sh` 部署入口 · `.env.example` 旧版变量模板 · `.gitignore` · `README.md` · `LICENSE`
 
 ## 免责声明
 

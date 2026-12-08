@@ -13,13 +13,17 @@ if [[ -z "$ENV_FILE" ]]; then
 fi
 
 if [[ -n "$ENV_FILE" && -f "$ENV_FILE" ]]; then
+  set -a
   # shellcheck disable=SC1090
   source "$ENV_FILE"
+  set +a
 fi
 if [[ -z "${CLOUDFLARE_API_TOKEN:-}" && -f .env ]]; then
   # Backward compatibility for standalone installations.
+  set -a
   # shellcheck disable=SC1091
   source .env
+  set +a
 fi
 unset R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_ACCOUNT_ID
 

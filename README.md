@@ -27,8 +27,26 @@ GET|POST|PUT|PATCH|DELETE|HEAD  /?url=<encoded_url>
 
 - 按 `room` 分配 Durable Object，房间内消息广播给其他客户端，`ping` 直接回 `pong`。
 - 连接时下发 `connected`（`clients` 数，配置 TURN 时另带 `turn`）；第二人加入广播 `ready`；断开广播 `disconnected`。
-- 30 分钟无活动且无客户端时清理房间状态。
-- 每个 IP 每分钟最多 100 次请求（示例级内存计数，按 Worker 实例计，不构成安全边界）。
+- 信令连接的临时检查在没有在线客户端后停止；**不会因房间空闲而删除持久化房间数据**。
+- 每个 IP 每分钟最多 100 次信令请求（示例级内存计数，按 Worker 实例计，不构成安全边界）。
+
+### 持久化房间状态
+
+使用与 WebSocket 信令相同的房间号和 Durable Object，不需要创建新房间或额外数据库。房间状态保存在 Durable Object Storage 中，Worker 重启或房间暂时无人在线后仍然保留。
+
+```
+GET    /rooms/:roomId/state
+PUT    /rooms/:roomId/state
+DELETE /rooms/:roomId/state
+```
+
+- `GET` 返回当前数据和版本号；新房间初始版本为 `0`，数据为 `null`。
+- `PUT` 请求体为 `{"expectedVersion":0,"data":{"...":"..."}}`。保存成功后版本号加一，并返回最新数据。
+- `DELETE` 请求体为 `{"expectedVersion":1}`。删除后保留版本墓碑，避免旧客户端用过期版本重新覆盖。
+- 写入和删除都必须携带读取时拿到的 `expectedVersion`。版本不匹配返回 `409` 和当前版本号，客户端应重新读取后再决定如何提交。
+- 单次状态数据上限为 256 KiB；状态必须是 JSON 对象。
+- 房间号就是访问入口，不额外做成员身份或角色认证。知道房间号的人都能读取、修改或删除数据，请仅用于熟人共识的房间，并谨慎分享房间号。
+- 该接口只负责持久化状态，不提供发布订阅；客户端重新进入或刷新时通过 `GET` 同步最新状态。
 
 ## 部署
 

@@ -17,9 +17,23 @@ export default {
     const url = new URL(request.url);
     const pathname = url.pathname;
 
-    // WebSocket 信令服务（WebRTC P2P）
+    // WebSocket 信令服务（WebRTC P2P），保持原有协议不变
     if (pathname === '/ws/signal') {
       return await handleWebSocketSignal(request, env);
+    }
+
+    // 持久化房间状态接口：/rooms/:roomId/state
+    const roomStateMatch = pathname.match(/^\\/rooms\\/([^/]+)\\/state$/);
+    if (roomStateMatch) {
+      let roomId;
+      try {
+        roomId = decodeURIComponent(roomStateMatch[1]);
+      } catch {
+        return jsonError('Invalid room id', 400);
+      }
+      if (!roomId) return jsonError('Missing room id', 400);
+      const id = env.ROOM.idFromName(roomId);
+      return env.ROOM.get(id).fetch(request);
     }
 
     // 通用代理接口
@@ -344,6 +358,22 @@ async function generateTurnCredentials(env) {
   return { urls: config.urls, username, credential };
 }
 
+// ============ 持久化房间状态 ============
+
+const MAX_ROOM_STATE_BYTES = 256 * 1024;
+
+function roomJson(data, status = 200, extraHeaders = {}) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Access-Control-Allow-Origin': '*',
+      'Cache-Control': 'no-store',
+      ...extraHeaders,
+    },
+  });
+}
+
 // ============ GameRoom Durable Object ============
 
 export class GameRoom {
@@ -354,26 +384,10 @@ export class GameRoom {
     this.lastActivity = Date.now();  // 最后活动时间
   }
   
-  // 定时器：每5分钟检查一次
+  // 仅维护临时信令连接检查；房间业务数据必须持久保留，不能因空闲而删除。
   async alarm() {
-    const now = Date.now();
-    const idleTime = now - this.lastActivity;
-    const MAX_IDLE_TIME = 30 * 60 * 1000; // 30分钟无活动
-    
-    // 如果房间空闲超过30分钟，清理
-    if (idleTime > MAX_IDLE_TIME && this.clients.size === 0) {
-      // 通知所有等待的客户端（如果有）
-      this.broadcast(JSON.stringify({
-        type: 'room-expired',
-        message: '房间已过期'
-      }));
-      
-      // 清理状态
-      await this.state.storage.deleteAll();
-      return; // 不再设置下一次 alarm
-    }
-    
-    // 设置下一次检查
+    // 没有在线客户端时停止检查。持久化数据保留在 Durable Object Storage 中。
+    if (this.clients.size === 0) return;
     await this.state.storage.setAlarm(Date.now() + 5 * 60 * 1000);
   }
   
@@ -394,7 +408,7 @@ export class GameRoom {
       });
     }
     
-    // HTTP 请求：获取房间信息
+    // HTTP 请求：获取房间在线信息（保留旧接口）
     if (url.pathname === '/info') {
       return new Response(JSON.stringify({
         clients: this.clients.size,
@@ -403,8 +417,104 @@ export class GameRoom {
         headers: { 'Content-Type': 'application/json' }
       });
     }
-    
+
+    // HTTP 请求：读取、保存或删除持久化房间状态
+    if (/^\\/rooms\\/[^/]+\\/state$/.test(url.pathname)) {
+      return this.handleRoomState(request);
+    }
+
     return new Response('Not Found', { status: 404 });
+  }
+
+  async handleRoomState(request) {
+    const url = new URL(request.url);
+    const roomId = decodeURIComponent(url.pathname.split('/')[2] || '');
+    const key = 'room:state:v1';
+
+    if (request.method === 'GET') {
+      const record = await this.state.storage.get(key);
+      return roomJson({
+        roomId,
+        version: record?.version ?? 0,
+        data: record?.deleted ? null : (record?.data ?? null),
+        deleted: Boolean(record?.deleted),
+        updatedAt: record?.updatedAt ?? null,
+      });
+    }
+
+    if (request.method !== 'PUT' && request.method !== 'DELETE') {
+      return roomJson({ error: 'Method not allowed' }, 405, {
+        Allow: 'GET, PUT, DELETE, OPTIONS',
+      });
+    }
+
+    let payload = {};
+    if (request.method === 'PUT') {
+      const raw = await request.text();
+      if (new TextEncoder().encode(raw).byteLength > MAX_ROOM_STATE_BYTES) {
+        return roomJson({ error: 'Room state is too large' }, 413);
+      }
+      try {
+        payload = JSON.parse(raw);
+      } catch {
+        return roomJson({ error: 'Invalid JSON body' }, 400);
+      }
+      if (!payload || !Number.isSafeInteger(payload.expectedVersion)
+        || payload.expectedVersion < 0
+        || !payload.data || typeof payload.data !== 'object'
+        || Array.isArray(payload.data)) {
+        return roomJson({
+          error: 'Expected { expectedVersion, data: object }',
+        }, 400);
+      }
+    } else {
+      try {
+        payload = await request.json();
+      } catch {
+        return roomJson({ error: 'Invalid JSON body' }, 400);
+      }
+      if (!payload || !Number.isSafeInteger(payload.expectedVersion)
+        || payload.expectedVersion < 0) {
+        return roomJson({ error: 'Expected { expectedVersion }' }, 400);
+      }
+    }
+
+    // 在 DO 存储事务中完成版本检查与写入，避免并发请求互相覆盖。
+    return this.state.storage.transaction(async (txn) => {
+      const current = await txn.get(key);
+      const currentVersion = current?.version ?? 0;
+      if (payload.expectedVersion !== currentVersion) {
+        return roomJson({
+          error: 'Version conflict',
+          version: currentVersion,
+        }, 409);
+      }
+
+      const nextVersion = currentVersion + 1;
+      const updatedAt = new Date().toISOString();
+      if (request.method === 'DELETE') {
+        await txn.put(key, {
+          version: nextVersion,
+          deleted: true,
+          updatedAt,
+        });
+        return roomJson({ roomId, version: nextVersion, deleted: true });
+      }
+
+      await txn.put(key, {
+        version: nextVersion,
+        data: payload.data,
+        deleted: false,
+        updatedAt,
+      });
+      return roomJson({
+        roomId,
+        version: nextVersion,
+        data: payload.data,
+        deleted: false,
+        updatedAt,
+      });
+    });
   }
   
   async handleSession(ws) {

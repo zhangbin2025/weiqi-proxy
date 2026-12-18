@@ -23,7 +23,7 @@ export default {
     }
 
     // 持久化房间状态接口：/rooms/:roomId/state
-    const roomStateMatch = pathname.match(/^\\/rooms\\/([^/]+)\\/state$/);
+    const roomStateMatch = pathname.match(/^\/rooms\/([^/]+)\/state$/);
     if (roomStateMatch) {
       let roomId;
       try {
@@ -419,7 +419,7 @@ export class GameRoom {
     }
 
     // HTTP 请求：读取、保存或删除持久化房间状态
-    if (/^\\/rooms\\/[^/]+\\/state$/.test(url.pathname)) {
+    if (/^\/rooms\/[^/]+\/state$/.test(url.pathname)) {
       return this.handleRoomState(request);
     }
 

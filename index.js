@@ -545,9 +545,11 @@ export class GameRoom {
     
     // TURN 为可选能力：仅在部署者配置了 TURN_SECRET / TURN_URLS 时下发凭据。
     const turnCredentials = await generateTurnCredentials(this.env);
+    const activeClients = [...this.clients.values()]
+      .filter((client) => client.readyState === WebSocket.OPEN).length;
     const welcome = {
       type: 'connected',
-      clients: this.clients.size,
+      clients: activeClients,
     };
     if (turnCredentials) welcome.turn = turnCredentials;
 
@@ -555,7 +557,7 @@ export class GameRoom {
     ws.send(JSON.stringify(welcome));
     
     // 如果是第二个玩家，通知双方可以开始 WebRTC 连接
-    if (this.clients.size >= 2) {
+    if (activeClients >= 2) {
       this.broadcast(JSON.stringify({ type: 'ready' }));
     }
     

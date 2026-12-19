@@ -561,7 +561,11 @@ export class GameRoom {
     
     // 如果是第二个玩家，通知双方可以开始 WebRTC 连接
     if (activeClients >= 2) {
-      this.broadcast(JSON.stringify({ type: 'ready' }));
+      this.broadcast(JSON.stringify({
+        type: 'ready',
+        senderClientId: clientId,
+        senderConnectionId: connectionId,
+      }));
     }
     
     ws.addEventListener('message', (event) => {

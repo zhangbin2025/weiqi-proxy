@@ -523,6 +523,7 @@ export class GameRoom {
     const supportsResume = typeof requestedClientId === 'string'
       && /^[a-zA-Z0-9_-]{8,80}$/.test(requestedClientId);
     const clientId = supportsResume ? requestedClientId : crypto.randomUUID();
+    const connectionId = crypto.randomUUID();
 
     // 同一页面会话重连时，以稳定 clientId 替换旧 socket，不把替换误报为对方离开。
     const previous = this.clients.get(clientId);
@@ -551,6 +552,7 @@ export class GameRoom {
       type: 'connected',
       clients: activeClients,
       clientId,
+      connectionId,
     };
     if (turnCredentials) welcome.turn = turnCredentials;
 
@@ -580,13 +582,13 @@ export class GameRoom {
             const timer = this.disconnectTimers.get(clientId);
             if (timer) clearTimeout(timer);
             this.disconnectTimers.delete(clientId);
-            this.broadcast(JSON.stringify({ type: 'disconnected', clientId, clients: this.clients.size }), ws);
+            this.broadcast(JSON.stringify({ type: 'disconnected', clientId, connectionId, clients: this.clients.size }), ws);
           }
           return;
         }
 
         // 给转发消息附加发送者身份，供客户端校验迟到的离开通知。
-        this.broadcast(JSON.stringify({ ...data, senderClientId: clientId }), ws);
+        this.broadcast(JSON.stringify({ ...data, senderClientId: clientId, senderConnectionId: connectionId }), ws);
         
       } catch (e) {
         // Failed to parse message
@@ -612,6 +614,7 @@ export class GameRoom {
         this.broadcast(JSON.stringify({
           type: 'disconnected',
           clientId,
+          connectionId,
           clients: this.clients.size
         }));
       }, 60_000);

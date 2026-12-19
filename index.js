@@ -523,6 +523,7 @@ export class GameRoom {
     const supportsResume = typeof requestedClientId === 'string'
       && /^[a-zA-Z0-9_-]{8,80}$/.test(requestedClientId);
     const clientId = supportsResume ? requestedClientId : crypto.randomUUID();
+    const connectionId = crypto.randomUUID();
 
     // 同一页面会话重连时，以稳定 clientId 替换旧 socket，不把替换误报为对方离开。
     const previous = this.clients.get(clientId);
@@ -550,6 +551,8 @@ export class GameRoom {
     const welcome = {
       type: 'connected',
       clients: activeClients,
+      clientId,
+      connectionId,
     };
     if (turnCredentials) welcome.turn = turnCredentials;
 
@@ -558,7 +561,11 @@ export class GameRoom {
     
     // 如果是第二个玩家，通知双方可以开始 WebRTC 连接
     if (activeClients >= 2) {
-      this.broadcast(JSON.stringify({ type: 'ready' }));
+      this.broadcast(JSON.stringify({
+        type: 'ready',
+        senderClientId: clientId,
+        senderConnectionId: connectionId,
+      }));
     }
     
     ws.addEventListener('message', (event) => {
@@ -579,13 +586,13 @@ export class GameRoom {
             const timer = this.disconnectTimers.get(clientId);
             if (timer) clearTimeout(timer);
             this.disconnectTimers.delete(clientId);
-            this.broadcast(JSON.stringify({ type: 'disconnected', clients: this.clients.size }), ws);
+            this.broadcast(JSON.stringify({ type: 'disconnected', clientId, connectionId, clients: this.clients.size }), ws);
           }
           return;
         }
 
-        // 转发消息给房间内其他客户端
-        this.broadcast(event.data, ws);
+        // 给转发消息附加发送者身份，供客户端校验迟到的离开通知。
+        this.broadcast(JSON.stringify({ ...data, senderClientId: clientId, senderConnectionId: connectionId }), ws);
         
       } catch (e) {
         // Failed to parse message
@@ -598,7 +605,7 @@ export class GameRoom {
       if (!supportsResume) {
         this.clients.delete(clientId);
         this.lastActivity = Date.now();
-        this.broadcast(JSON.stringify({ type: 'disconnected', clients: this.clients.size }));
+        this.broadcast(JSON.stringify({ type: 'disconnected', clientId, connectionId, clients: this.clients.size }));
         return;
       }
       const existing = this.disconnectTimers.get(clientId);
@@ -610,6 +617,8 @@ export class GameRoom {
         this.lastActivity = Date.now();
         this.broadcast(JSON.stringify({
           type: 'disconnected',
+          clientId,
+          connectionId,
           clients: this.clients.size
         }));
       }, 60_000);

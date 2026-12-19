@@ -520,10 +520,9 @@ export class GameRoom {
   
   async handleSession(ws, requestedClientId) {
     ws.accept();
-    const clientId = typeof requestedClientId === 'string'
-      && /^[a-zA-Z0-9_-]{8,80}$/.test(requestedClientId)
-      ? requestedClientId
-      : crypto.randomUUID();
+    const supportsResume = typeof requestedClientId === 'string'
+      && /^[a-zA-Z0-9_-]{8,80}$/.test(requestedClientId);
+    const clientId = supportsResume ? requestedClientId : crypto.randomUUID();
 
     // 同一页面会话重连时，以稳定 clientId 替换旧 socket，不把替换误报为对方离开。
     const previous = this.clients.get(clientId);
@@ -571,6 +570,18 @@ export class GameRoom {
           return;
         }
         
+        // 显式离开立即通知对端；只有带稳定 clientId 的小程序会话使用恢复宽限期。
+        if (data.type === 'leave') {
+          if (this.clients.get(clientId) === ws) {
+            this.clients.delete(clientId);
+            const timer = this.disconnectTimers.get(clientId);
+            if (timer) clearTimeout(timer);
+            this.disconnectTimers.delete(clientId);
+            this.broadcast(JSON.stringify({ type: 'disconnected', clients: this.clients.size }));
+          }
+          return;
+        }
+
         // 转发消息给房间内其他客户端
         this.broadcast(event.data, ws);
         
@@ -582,6 +593,12 @@ export class GameRoom {
     const scheduleDisconnect = () => {
       // 只处理当前 clientId 对应的 socket；被恢复连接替换的旧 socket 不得影响新连接。
       if (this.clients.get(clientId) !== ws) return;
+      if (!supportsResume) {
+        this.clients.delete(clientId);
+        this.lastActivity = Date.now();
+        this.broadcast(JSON.stringify({ type: 'disconnected', clients: this.clients.size }));
+        return;
+      }
       const existing = this.disconnectTimers.get(clientId);
       if (existing) clearTimeout(existing);
       const timer = setTimeout(() => {

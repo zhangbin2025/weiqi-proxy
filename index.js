@@ -380,7 +380,8 @@ export class GameRoom {
   constructor(state, env) {
     this.state = state;
     this.env = env;
-    this.clients = new Set();  // 连接的客户端
+    this.clients = new Map();  // clientId -> WebSocket，允许同一会话恢复连接
+    this.disconnectTimers = new Map();
     this.lastActivity = Date.now();  // 最后活动时间
   }
   
@@ -400,7 +401,7 @@ export class GameRoom {
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
       
-      await this.handleSession(server);
+      await this.handleSession(server, url.searchParams.get('clientId'));
       
       return new Response(null, {
         status: 101,
@@ -517,9 +518,24 @@ export class GameRoom {
     });
   }
   
-  async handleSession(ws) {
+  async handleSession(ws, requestedClientId) {
     ws.accept();
-    this.clients.add(ws);
+    const clientId = typeof requestedClientId === 'string'
+      && /^[a-zA-Z0-9_-]{8,80}$/.test(requestedClientId)
+      ? requestedClientId
+      : crypto.randomUUID();
+
+    // 同一页面会话重连时，以稳定 clientId 替换旧 socket，不把替换误报为对方离开。
+    const previous = this.clients.get(clientId);
+    const pendingDisconnect = this.disconnectTimers.get(clientId);
+    if (pendingDisconnect) {
+      clearTimeout(pendingDisconnect);
+      this.disconnectTimers.delete(clientId);
+    }
+    this.clients.set(clientId, ws);
+    if (previous && previous !== ws) {
+      try { previous.close(4001, 'Session resumed'); } catch { /* 已关闭 */ }
+    }
     this.lastActivity = Date.now();  // 更新活动时间
     
     // 设置定期清理检查（如果还没设置）
@@ -540,7 +556,7 @@ export class GameRoom {
     ws.send(JSON.stringify(welcome));
     
     // 如果是第二个玩家，通知双方可以开始 WebRTC 连接
-    if (this.clients.size === 2) {
+    if (this.clients.size >= 2) {
       this.broadcast(JSON.stringify({ type: 'ready' }));
     }
     
@@ -563,25 +579,31 @@ export class GameRoom {
       }
     });
     
-    ws.addEventListener('close', () => {
-      this.clients.delete(ws);
-      this.lastActivity = Date.now();  // 更新活动时间
-      
-      // 通知其他客户端有人离开
-      this.broadcast(JSON.stringify({
-        type: 'disconnected',
-        clients: this.clients.size
-      }));
-    });
-    
-    ws.addEventListener('error', (err) => {
-      this.clients.delete(ws);
-    });
+    const scheduleDisconnect = () => {
+      // 只处理当前 clientId 对应的 socket；被恢复连接替换的旧 socket 不得影响新连接。
+      if (this.clients.get(clientId) !== ws) return;
+      const existing = this.disconnectTimers.get(clientId);
+      if (existing) clearTimeout(existing);
+      const timer = setTimeout(() => {
+        this.disconnectTimers.delete(clientId);
+        if (this.clients.get(clientId) !== ws) return;
+        this.clients.delete(clientId);
+        this.lastActivity = Date.now();
+        this.broadcast(JSON.stringify({
+          type: 'disconnected',
+          clients: this.clients.size
+        }));
+      }, 60_000);
+      this.disconnectTimers.set(clientId, timer);
+    };
+
+    ws.addEventListener('close', scheduleDisconnect);
+    ws.addEventListener('error', scheduleDisconnect);
   }
   
   // 广播消息给所有客户端（可选排除发送者）
   broadcast(message, exclude = null) {
-    for (const client of this.clients) {
+    for (const client of this.clients.values()) {
       if (client !== exclude && client.readyState === WebSocket.OPEN) {
         client.send(message);
       }

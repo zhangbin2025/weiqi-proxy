@@ -577,7 +577,7 @@ export class GameRoom {
             const timer = this.disconnectTimers.get(clientId);
             if (timer) clearTimeout(timer);
             this.disconnectTimers.delete(clientId);
-            this.broadcast(JSON.stringify({ type: 'disconnected', clients: this.clients.size }));
+            this.broadcast(JSON.stringify({ type: 'disconnected', clients: this.clients.size }), ws);
           }
           return;
         }

@@ -22,11 +22,13 @@ GET|POST|PUT|PATCH|DELETE|HEAD  /?url=<encoded_url>
 ### WebSocket 信令
 
 ```
-/ws/signal?room=<roomId>
+/ws/signal?room=<roomId>&clientId=<stableClientId>
 ```
 
 - 按 `room` 分配 Durable Object，房间内消息广播给其他客户端，`ping` 直接回 `pong`。
-- 连接时下发 `connected`（`clients` 数，配置 TURN 时另带 `turn`）；第二人加入广播 `ready`；断开广播 `disconnected`。
+- 连接时下发 `connected`（`clients` 数，配置 TURN 时另带 `turn`）；房间成员数达到 2 人时广播 `ready`。
+- 携带稳定 `clientId` 的客户端在临时 WebSocket 断开后保留 60 秒恢复窗口；同一 `clientId` 重连会替换旧 socket，不向对端误报离开。超过窗口仍未恢复才广播 `disconnected`。
+- 不携带 `clientId` 的旧客户端仍沿用立即断开通知；发送 `leave` 可立即退出并通知对端。
 - 信令连接的临时检查在没有在线客户端后停止；**不会因房间空闲而删除持久化房间数据**。
 - 每个 IP 每分钟最多 100 次信令请求（示例级内存计数，按 Worker 实例计，不构成安全边界）。
 

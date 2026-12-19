@@ -550,6 +550,7 @@ export class GameRoom {
     const welcome = {
       type: 'connected',
       clients: activeClients,
+      clientId,
     };
     if (turnCredentials) welcome.turn = turnCredentials;
 
@@ -579,13 +580,13 @@ export class GameRoom {
             const timer = this.disconnectTimers.get(clientId);
             if (timer) clearTimeout(timer);
             this.disconnectTimers.delete(clientId);
-            this.broadcast(JSON.stringify({ type: 'disconnected', clients: this.clients.size }), ws);
+            this.broadcast(JSON.stringify({ type: 'disconnected', clientId, clients: this.clients.size }), ws);
           }
           return;
         }
 
-        // 转发消息给房间内其他客户端
-        this.broadcast(event.data, ws);
+        // 给转发消息附加发送者身份，供客户端校验迟到的离开通知。
+        this.broadcast(JSON.stringify({ ...data, senderClientId: clientId }), ws);
         
       } catch (e) {
         // Failed to parse message
@@ -598,7 +599,7 @@ export class GameRoom {
       if (!supportsResume) {
         this.clients.delete(clientId);
         this.lastActivity = Date.now();
-        this.broadcast(JSON.stringify({ type: 'disconnected', clients: this.clients.size }));
+        this.broadcast(JSON.stringify({ type: 'disconnected', clientId, clients: this.clients.size }));
         return;
       }
       const existing = this.disconnectTimers.get(clientId);
@@ -610,6 +611,7 @@ export class GameRoom {
         this.lastActivity = Date.now();
         this.broadcast(JSON.stringify({
           type: 'disconnected',
+          clientId,
           clients: this.clients.size
         }));
       }, 60_000);

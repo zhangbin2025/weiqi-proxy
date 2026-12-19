@@ -601,7 +601,7 @@ export class GameRoom {
       if (!supportsResume) {
         this.clients.delete(clientId);
         this.lastActivity = Date.now();
-        this.broadcast(JSON.stringify({ type: 'disconnected', clientId, clients: this.clients.size }));
+        this.broadcast(JSON.stringify({ type: 'disconnected', clientId, connectionId, clients: this.clients.size }));
         return;
       }
       const existing = this.disconnectTimers.get(clientId);

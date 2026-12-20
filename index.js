@@ -535,10 +535,11 @@ export class GameRoom {
   
   async handleSession(ws, requestedClientId, resumeSession = true) {
     ws.accept();
-    const supportsResume = typeof requestedClientId === 'string'
-      && /^[a-zA-Z0-9_-]{8,80}$/.test(requestedClientId)
-      && resumeSession;
-    const clientId = supportsResume ? requestedClientId : crypto.randomUUID();
+    const hasStableClientId = typeof requestedClientId === 'string'
+      && /^[a-zA-Z0-9_-]{8,80}$/.test(requestedClientId);
+    // 逻辑身份始终由合法 clientId 决定；resumeSession 只控制断线后的宽限期。
+    const supportsResume = hasStableClientId && resumeSession;
+    const clientId = hasStableClientId ? requestedClientId : crypto.randomUUID();
     const connectionId = crypto.randomUUID();
 
     // 同一页面会话重连时，以稳定 clientId 替换旧 socket，不把替换误报为对方离开。
@@ -580,6 +581,8 @@ export class GameRoom {
     this.maybeSignalReady();
     
     ws.addEventListener('message', (event) => {
+      // 被新连接替换的旧 socket 不再拥有该逻辑客户端的发言权。
+      if (this.clients.get(clientId) !== ws) return;
       this.lastActivity = Date.now();  // 更新活动时间
       try {
         const data = JSON.parse(event.data);

@@ -30,16 +30,19 @@ class FakeWebSocket {
 }
 
 function createRoom() {
+  const values = new Map();
   const storage = {
+    get: async (key) => values.get(key),
+    put: async (key, value) => values.set(key, value),
     getAlarm: async () => null,
     setAlarm: async () => {},
   };
-  return new GameRoom({ storage }, {});
+  return { room: new GameRoom({ storage }, {}), storage };
 }
 
 test('resume=0 keeps stable identity and stale socket events cannot remove its replacement', async () => {
   globalThis.WebSocket = FakeWebSocket;
-  const room = createRoom();
+  const { room } = createRoom();
   const oldSocket = new FakeWebSocket();
   await room.handleSession(oldSocket, 'tunnel-host-stable_123', false);
   oldSocket.message({ type: 'create' });
@@ -68,7 +71,7 @@ test('resume=0 keeps stable identity and stale socket events cannot remove its r
 test('resume=1 retains the logical client for 60 seconds, then releases its role', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   globalThis.WebSocket = FakeWebSocket;
-  const room = createRoom();
+  const { room } = createRoom();
   const socket = new FakeWebSocket();
   await room.handleSession(socket, 'miniapp-client-stable_123', true);
   socket.message({ type: 'create' });
@@ -82,4 +85,34 @@ test('resume=1 retains the logical client for 60 seconds, then releases its role
   assert.equal(room.clients.has('miniapp-client-stable_123'), false);
   assert.equal(room.hostClientId, null);
   assert.equal(room.disconnectTimers.has('miniapp-client-stable_123'), false);
+});
+
+
+test('end-room closes both peers and permanently rejects the old room', async () => {
+  globalThis.WebSocket = FakeWebSocket;
+  const { room, storage } = createRoom();
+  const host = new FakeWebSocket();
+  const guest = new FakeWebSocket();
+  await room.handleSession(host, 'hh-host-client_123', false);
+  await room.handleSession(guest, 'hh-guest-client_123', false);
+  host.message({ type: 'create' });
+  guest.message({ type: 'join' });
+
+  host.message({ type: 'end-room' });
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(await storage.get('roomEnded'), true);
+  assert.equal(room.roomEnded, true);
+  assert.equal(room.clients.size, 0);
+  assert.equal(room.hostClientId, null);
+  assert.equal(room.guestClientId, null);
+  assert.equal(host.closed, true);
+  assert.equal(guest.closed, true);
+  assert.ok(host.sent.some((message) => message.type === 'room-ended'));
+  assert.ok(guest.sent.some((message) => message.type === 'room-ended'));
+
+  const lateClient = new FakeWebSocket();
+  await room.handleSession(lateClient, 'hh-guest-client_123', false);
+  assert.equal(lateClient.closed, true);
+  assert.equal(room.clients.size, 0);
 });

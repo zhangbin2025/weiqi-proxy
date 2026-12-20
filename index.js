@@ -683,6 +683,9 @@ export class GameRoom {
       if (this.clients.get(clientId) !== ws) return;
       this.clients.delete(clientId);
       this.connectionIds.delete(clientId);
+      const pendingDisconnect = this.disconnectTimers.get(clientId);
+      if (pendingDisconnect) clearTimeout(pendingDisconnect);
+      this.disconnectTimers.delete(clientId);
       if (this.hostClientId === clientId) this.hostClientId = null;
       if (this.guestClientId === clientId) this.guestClientId = null;
       this.readyPairKey = null;

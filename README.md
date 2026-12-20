@@ -27,8 +27,9 @@ GET|POST|PUT|PATCH|DELETE|HEAD  /?url=<encoded_url>
 
 - 按 `room` 分配 Durable Object，房间内消息广播给其他客户端，`ping` 直接回 `pong`。
 - 每个房间最多两个在线客户端；第三个新客户端连接时返回 HTTP `409 ROOM_FULL`。
-- 创建方发送 `{ "type": "create" }` 后由 Durable Object 原子仲裁创建权：同一房间只允许一个 `clientId` 成为创建方。其他客户端重复创建时收到 `create-rejected`（`ROOM_ALREADY_CREATED`），随后连接被释放；客户端应改为加入房间。
-- 加入方可以先连接并等待创建方；只有创建方已登记且另一个客户端在线时才广播 `ready`。连接时仍下发 `connected`（`clients` 数，配置 TURN 时另带 `turn`）。
+- 创建方发送 `{ "type": "create" }`，加入方发送 `{ "type": "join" }`；Durable Object 分别登记唯一 host 和 guest，两个客户端同时点击创建也不会被误判为一对。
+- 同一房间只允许一个创建方和一个加入方。重复创建会收到 `create-rejected`（`ROOM_ALREADY_CREATED`），重复加入会收到 `join-rejected`（`ROOM_ALREADY_JOINED`）；冲突连接随后被释放。加入方可以先连接并等待创建方。
+- 只有 host 和 guest 都登记且在线时才广播 `ready`。连接时仍下发 `connected`（`clients` 数，配置 TURN 时另带 `turn`）。
 - 携带稳定 `clientId` 的客户端在临时 WebSocket 断开后保留 60 秒恢复窗口；同一 `clientId` 重连会替换旧 socket，不向对端误报离开。创建方重连会重新声明创建权；超过窗口仍未恢复才释放创建权并广播 `disconnected`。
 - 不携带 `clientId` 的旧客户端仍沿用立即断开通知；发送 `leave` 可立即退出并通知对端。
 - 信令连接的临时检查在没有在线客户端后停止；**不会因房间空闲而删除持久化房间数据**。

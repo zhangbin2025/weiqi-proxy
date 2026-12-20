@@ -667,17 +667,28 @@ export class GameRoom {
       }
     });
     
-    const scheduleDisconnect = () => {
+    const releaseClient = () => {
+      const existing = this.disconnectTimers.get(clientId);
+      if (existing) clearTimeout(existing);
+      this.disconnectTimers.delete(clientId);
+      this.clients.delete(clientId);
+      this.connectionIds.delete(clientId);
+      if (this.hostClientId === clientId) this.hostClientId = null;
+      if (this.guestClientId === clientId) this.guestClientId = null;
+      this.readyPairKey = null;
+      this.lastActivity = Date.now();
+      this.broadcast(JSON.stringify({
+        type: 'disconnected', clientId, connectionId, clients: this.clients.size,
+      }));
+    };
+
+    const scheduleDisconnect = (intentional = false) => {
       // 只处理当前 clientId 对应的 socket；被恢复连接替换的旧 socket 不得影响新连接。
       if (this.clients.get(clientId) !== ws) return;
-      if (!supportsResume) {
-        this.clients.delete(clientId);
-        this.connectionIds.delete(clientId);
-        if (this.hostClientId === clientId) this.hostClientId = null;
-        if (this.guestClientId === clientId) this.guestClientId = null;
-        this.readyPairKey = null;
-        this.lastActivity = Date.now();
-        this.broadcast(JSON.stringify({ type: 'disconnected', clientId, connectionId, clients: this.clients.size }));
+      // 正常关闭代表客户端主动退出（例如页面导航）；立即释放房间席位。
+      // 异常断线仍保留恢复窗口，避免把短暂网络波动当作主动离开。
+      if (intentional || !supportsResume) {
+        releaseClient();
         return;
       }
       const existing = this.disconnectTimers.get(clientId);
@@ -685,24 +696,13 @@ export class GameRoom {
       const timer = setTimeout(() => {
         this.disconnectTimers.delete(clientId);
         if (this.clients.get(clientId) !== ws) return;
-        this.clients.delete(clientId);
-        this.connectionIds.delete(clientId);
-        if (this.hostClientId === clientId) this.hostClientId = null;
-        if (this.guestClientId === clientId) this.guestClientId = null;
-        this.readyPairKey = null;
-        this.lastActivity = Date.now();
-        this.broadcast(JSON.stringify({
-          type: 'disconnected',
-          clientId,
-          connectionId,
-          clients: this.clients.size
-        }));
+        releaseClient();
       }, 60_000);
       this.disconnectTimers.set(clientId, timer);
     };
 
-    ws.addEventListener('close', scheduleDisconnect);
-    ws.addEventListener('error', scheduleDisconnect);
+    ws.addEventListener('close', (event) => scheduleDisconnect(event.code === 1000));
+    ws.addEventListener('error', () => scheduleDisconnect(false));
   }
   
   async endRoom(result = {}) {

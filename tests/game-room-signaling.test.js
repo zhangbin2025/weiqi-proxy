@@ -1,0 +1,83 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { GameRoom } from '../index.js';
+
+class FakeWebSocket {
+  static OPEN = 1;
+  readyState = FakeWebSocket.OPEN;
+  listeners = new Map();
+  sent = [];
+  closed = false;
+
+  accept() {}
+  send(message) { this.sent.push(JSON.parse(message)); }
+  addEventListener(type, callback) {
+    const listeners = this.listeners.get(type) ?? [];
+    listeners.push(callback);
+    this.listeners.set(type, listeners);
+  }
+  emit(type, event = {}) {
+    for (const callback of this.listeners.get(type) ?? []) callback(event);
+  }
+  close() {
+    this.closed = true;
+    this.readyState = 3;
+    this.emit('close');
+  }
+  message(data) {
+    this.emit('message', { data: JSON.stringify(data) });
+  }
+}
+
+function createRoom() {
+  const storage = {
+    getAlarm: async () => null,
+    setAlarm: async () => {},
+  };
+  return new GameRoom({ storage }, {});
+}
+
+test('resume=0 keeps stable identity and stale socket events cannot remove its replacement', async () => {
+  globalThis.WebSocket = FakeWebSocket;
+  const room = createRoom();
+  const oldSocket = new FakeWebSocket();
+  await room.handleSession(oldSocket, 'tunnel-host-stable_123', false);
+  oldSocket.message({ type: 'create' });
+
+  assert.equal(room.hostClientId, 'tunnel-host-stable_123');
+  assert.equal(room.clients.get('tunnel-host-stable_123'), oldSocket);
+
+  const newSocket = new FakeWebSocket();
+  await room.handleSession(newSocket, 'tunnel-host-stable_123', false);
+
+  assert.equal(oldSocket.closed, true);
+  assert.equal(room.clients.get('tunnel-host-stable_123'), newSocket);
+  assert.equal(room.hostClientId, 'tunnel-host-stable_123');
+
+  // A replaced socket must neither speak for the client nor clear its new slot.
+  oldSocket.message({ type: 'leave' });
+  oldSocket.emit('close');
+  assert.equal(room.clients.get('tunnel-host-stable_123'), newSocket);
+  assert.equal(room.hostClientId, 'tunnel-host-stable_123');
+
+  newSocket.close();
+  assert.equal(room.clients.has('tunnel-host-stable_123'), false);
+  assert.equal(room.hostClientId, null);
+});
+
+test('resume=1 retains the logical client and starts the disconnect grace period', async () => {
+  globalThis.WebSocket = FakeWebSocket;
+  const room = createRoom();
+  const socket = new FakeWebSocket();
+  await room.handleSession(socket, 'miniapp-client-stable_123', true);
+  socket.message({ type: 'create' });
+  socket.close();
+
+  assert.equal(room.clients.get('miniapp-client-stable_123'), socket);
+  assert.equal(room.hostClientId, 'miniapp-client-stable_123');
+
+  const timer = room.disconnectTimers.get('miniapp-client-stable_123');
+  assert.ok(timer);
+  clearTimeout(timer);
+  room.disconnectTimers.clear();
+});

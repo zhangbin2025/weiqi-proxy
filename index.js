@@ -596,6 +596,7 @@ export class GameRoom {
             return;
           }
           this.hostClientId = clientId;
+          ws.send(JSON.stringify({ type: 'role-accepted', role: 'host' }));
           this.maybeSignalReady();
           return;
         }
@@ -610,6 +611,7 @@ export class GameRoom {
             return;
           }
           this.guestClientId = clientId;
+          ws.send(JSON.stringify({ type: 'role-accepted', role: 'guest' }));
           this.maybeSignalReady();
           return;
         }

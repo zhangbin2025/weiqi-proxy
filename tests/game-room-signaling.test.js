@@ -132,7 +132,8 @@ test('page-exit beacon releases only the exact active connection', async () => {
   assert.equal(room.hostClientId, null);
   assert.equal(host.closed, true);
   assert.ok(guest.sent.some((message) => message.type === 'disconnected'
-    && message.clientId === hostId && message.connectionId === hostConnectionId));
+    && message.clientId === hostId && message.connectionId === hostConnectionId
+    && message.intentional === true));
 });
 
 test('end-room closes both peers and permanently rejects the old room', async () => {

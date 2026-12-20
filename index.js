@@ -384,6 +384,7 @@ export class GameRoom {
     this.connectionIds = new Map(); // clientId -> 当前连接 ID
     this.disconnectTimers = new Map();
     this.hostClientId = null; // 房间唯一创建方；客户端重连时保持不变
+    this.guestClientId = null; // 房间唯一加入方
     this.readyPairKey = null;
     this.lastActivity = Date.now();  // 最后活动时间
   }
@@ -587,26 +588,28 @@ export class GameRoom {
         
         // 创建权由 Durable Object 仲裁：同一房间只允许一个 clientId 成为 host。
         if (data.type === 'create') {
-          if (this.hostClientId && this.hostClientId !== clientId) {
-            ws.send(JSON.stringify({
-              type: 'create-rejected',
-              code: 'ROOM_ALREADY_CREATED',
-              message: '该房间已被其他客户端创建，请改为加入房间。',
-            }));
-            // 给客户端留出处理拒绝消息并主动 leave 的时间，再释放连接槽位。
-            setTimeout(() => {
-              if (this.clients.get(clientId) !== ws) return;
-              this.clients.delete(clientId);
-              this.connectionIds.delete(clientId);
-              this.readyPairKey = null;
-              this.broadcast(JSON.stringify({
-                type: 'disconnected', clientId, connectionId, clients: this.clients.size,
-              }), ws);
-              try { ws.close(4409, 'Room already created'); } catch { /* 已关闭 */ }
-            }, 1000);
+          if ((this.hostClientId && this.hostClientId !== clientId)
+            || this.guestClientId === clientId) {
+            this.rejectSession(ws, clientId, connectionId,
+              'create-rejected', 'ROOM_ALREADY_CREATED',
+              '该房间已被其他客户端创建，请改为加入房间。');
             return;
           }
           this.hostClientId = clientId;
+          this.maybeSignalReady();
+          return;
+        }
+
+        // 加入方显式登记，避免把两个同时点击“创建”的客户端误判成一对 host/guest。
+        if (data.type === 'join') {
+          if ((this.guestClientId && this.guestClientId !== clientId)
+            || this.hostClientId === clientId) {
+            this.rejectSession(ws, clientId, connectionId,
+              'join-rejected', 'ROOM_ALREADY_JOINED',
+              '该房间已有人加入，请更换房间号。');
+            return;
+          }
+          this.guestClientId = clientId;
           this.maybeSignalReady();
           return;
         }
@@ -617,6 +620,7 @@ export class GameRoom {
             this.clients.delete(clientId);
             this.connectionIds.delete(clientId);
             if (this.hostClientId === clientId) this.hostClientId = null;
+            if (this.guestClientId === clientId) this.guestClientId = null;
             this.readyPairKey = null;
             const timer = this.disconnectTimers.get(clientId);
             if (timer) clearTimeout(timer);
@@ -641,6 +645,7 @@ export class GameRoom {
         this.clients.delete(clientId);
         this.connectionIds.delete(clientId);
         if (this.hostClientId === clientId) this.hostClientId = null;
+        if (this.guestClientId === clientId) this.guestClientId = null;
         this.readyPairKey = null;
         this.lastActivity = Date.now();
         this.broadcast(JSON.stringify({ type: 'disconnected', clientId, connectionId, clients: this.clients.size }));
@@ -670,15 +675,30 @@ export class GameRoom {
     ws.addEventListener('error', scheduleDisconnect);
   }
   
-  maybeSignalReady() {
-    if (!this.hostClientId) return;
-    const host = this.clients.get(this.hostClientId);
-    if (!host || host.readyState !== WebSocket.OPEN) return;
-    const guestEntry = [...this.clients.entries()].find(([id, socket]) =>
-      id !== this.hostClientId && socket.readyState === WebSocket.OPEN);
-    if (!guestEntry) return;
+  rejectSession(ws, clientId, connectionId, responseType, code, message) {
+    ws.send(JSON.stringify({ type: responseType, code, message }));
+    // 给客户端留出显示错误并主动 leave 的时间，再释放连接槽位。
+    setTimeout(() => {
+      if (this.clients.get(clientId) !== ws) return;
+      this.clients.delete(clientId);
+      this.connectionIds.delete(clientId);
+      if (this.hostClientId === clientId) this.hostClientId = null;
+      if (this.guestClientId === clientId) this.guestClientId = null;
+      this.readyPairKey = null;
+      this.broadcast(JSON.stringify({
+        type: 'disconnected', clientId, connectionId, clients: this.clients.size,
+      }), ws);
+      try { ws.close(4409, code); } catch { /* 已关闭 */ }
+    }, 1000);
+  }
 
-    const [guestClientId] = guestEntry;
+  maybeSignalReady() {
+    if (!this.hostClientId || !this.guestClientId) return;
+    const host = this.clients.get(this.hostClientId);
+    const guest = this.clients.get(this.guestClientId);
+    if (!host || host.readyState !== WebSocket.OPEN
+      || !guest || guest.readyState !== WebSocket.OPEN) return;
+    const guestClientId = this.guestClientId;
     const hostConnectionId = this.connectionIds.get(this.hostClientId);
     const guestConnectionId = this.connectionIds.get(guestClientId);
     if (!hostConnectionId || !guestConnectionId) return;

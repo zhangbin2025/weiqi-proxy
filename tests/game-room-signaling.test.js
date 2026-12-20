@@ -97,14 +97,19 @@ test('intentional close releases a resumable mini-app seat immediately', async (
   globalThis.WebSocket = FakeWebSocket;
   const { room } = createRoom();
   const socket = new FakeWebSocket();
+  const guest = new FakeWebSocket();
   await room.handleSession(socket, 'miniapp-client-stable_456', true);
+  await room.handleSession(guest, 'miniapp-guest-client_456', true);
   socket.message({ type: 'create' });
+  guest.message({ type: 'join' });
 
   socket.close(1000);
 
   assert.equal(room.clients.has('miniapp-client-stable_456'), false);
   assert.equal(room.hostClientId, null);
   assert.equal(room.disconnectTimers.has('miniapp-client-stable_456'), false);
+  assert.ok(guest.sent.some((message) => message.type === 'disconnected'
+    && message.clientId === 'miniapp-client-stable_456' && message.intentional === true));
 });
 
 test('page-exit beacon releases only the exact active connection', async () => {

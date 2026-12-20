@@ -406,6 +406,9 @@ export class GameRoom {
       const stableClientId = typeof requestedClientId === 'string'
         && /^[a-zA-Z0-9_-]{8,80}$/.test(requestedClientId)
         ? requestedClientId : null;
+      // 默认保留既有稳定会话的恢复能力；按需隧道可显式 resume=0，
+      // 页面退出后立即释放房间名额，避免下一次按需连接被旧会话占位。
+      const resumeSession = Boolean(stableClientId) && url.searchParams.get('resume') !== '0';
       if (this.clients.size >= 2 && (!stableClientId || !this.clients.has(stableClientId))) {
         return roomJson({ error: 'Room is full', code: 'ROOM_FULL' }, 409);
       }
@@ -533,7 +536,8 @@ export class GameRoom {
   async handleSession(ws, requestedClientId) {
     ws.accept();
     const supportsResume = typeof requestedClientId === 'string'
-      && /^[a-zA-Z0-9_-]{8,80}$/.test(requestedClientId);
+      && /^[a-zA-Z0-9_-]{8,80}$/.test(requestedClientId)
+      && new URL(ws.url).searchParams.get('resume') !== '0';
     const clientId = supportsResume ? requestedClientId : crypto.randomUUID();
     const connectionId = crypto.randomUUID();
 

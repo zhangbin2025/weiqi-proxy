@@ -381,7 +381,10 @@ export class GameRoom {
     this.state = state;
     this.env = env;
     this.clients = new Map();  // clientId -> WebSocket，允许同一会话恢复连接
+    this.connectionIds = new Map(); // clientId -> 当前连接 ID
     this.disconnectTimers = new Map();
+    this.hostClientId = null; // 房间唯一创建方；客户端重连时保持不变
+    this.readyPairKey = null;
     this.lastActivity = Date.now();  // 最后活动时间
   }
   
@@ -398,10 +401,18 @@ export class GameRoom {
     // WebSocket 升级请求
     const upgradeHeader = request.headers.get('Upgrade');
     if (upgradeHeader && upgradeHeader === 'websocket') {
+      const requestedClientId = url.searchParams.get('clientId');
+      const stableClientId = typeof requestedClientId === 'string'
+        && /^[a-zA-Z0-9_-]{8,80}$/.test(requestedClientId)
+        ? requestedClientId : null;
+      if (this.clients.size >= 2 && (!stableClientId || !this.clients.has(stableClientId))) {
+        return roomJson({ error: 'Room is full', code: 'ROOM_FULL' }, 409);
+      }
+
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
-      
-      await this.handleSession(server, url.searchParams.get('clientId'));
+
+      await this.handleSession(server, requestedClientId);
       
       return new Response(null, {
         status: 101,
@@ -533,6 +544,7 @@ export class GameRoom {
       this.disconnectTimers.delete(clientId);
     }
     this.clients.set(clientId, ws);
+    this.connectionIds.set(clientId, connectionId);
     if (previous && previous !== ws) {
       try { previous.close(4001, 'Session resumed'); } catch { /* 已关闭 */ }
     }
@@ -559,14 +571,8 @@ export class GameRoom {
     // 发送欢迎消息
     ws.send(JSON.stringify(welcome));
     
-    // 如果是第二个玩家，通知双方可以开始 WebRTC 连接
-    if (activeClients >= 2) {
-      this.broadcast(JSON.stringify({
-        type: 'ready',
-        senderClientId: clientId,
-        senderConnectionId: connectionId,
-      }));
-    }
+    // 只有唯一创建方和另一个加入方都在线时，才启动 WebRTC 协商。
+    this.maybeSignalReady();
     
     ws.addEventListener('message', (event) => {
       this.lastActivity = Date.now();  // 更新活动时间
@@ -579,10 +585,39 @@ export class GameRoom {
           return;
         }
         
+        // 创建权由 Durable Object 仲裁：同一房间只允许一个 clientId 成为 host。
+        if (data.type === 'create') {
+          if (this.hostClientId && this.hostClientId !== clientId) {
+            ws.send(JSON.stringify({
+              type: 'create-rejected',
+              code: 'ROOM_ALREADY_CREATED',
+              message: '该房间已被其他客户端创建，请改为加入房间。',
+            }));
+            // 给客户端留出处理拒绝消息并主动 leave 的时间，再释放连接槽位。
+            setTimeout(() => {
+              if (this.clients.get(clientId) !== ws) return;
+              this.clients.delete(clientId);
+              this.connectionIds.delete(clientId);
+              this.readyPairKey = null;
+              this.broadcast(JSON.stringify({
+                type: 'disconnected', clientId, connectionId, clients: this.clients.size,
+              }), ws);
+              try { ws.close(4409, 'Room already created'); } catch { /* 已关闭 */ }
+            }, 1000);
+            return;
+          }
+          this.hostClientId = clientId;
+          this.maybeSignalReady();
+          return;
+        }
+
         // 显式离开立即通知对端；只有带稳定 clientId 的小程序会话使用恢复宽限期。
         if (data.type === 'leave') {
           if (this.clients.get(clientId) === ws) {
             this.clients.delete(clientId);
+            this.connectionIds.delete(clientId);
+            if (this.hostClientId === clientId) this.hostClientId = null;
+            this.readyPairKey = null;
             const timer = this.disconnectTimers.get(clientId);
             if (timer) clearTimeout(timer);
             this.disconnectTimers.delete(clientId);
@@ -614,6 +649,9 @@ export class GameRoom {
         this.disconnectTimers.delete(clientId);
         if (this.clients.get(clientId) !== ws) return;
         this.clients.delete(clientId);
+        this.connectionIds.delete(clientId);
+        if (this.hostClientId === clientId) this.hostClientId = null;
+        this.readyPairKey = null;
         this.lastActivity = Date.now();
         this.broadcast(JSON.stringify({
           type: 'disconnected',
@@ -629,6 +667,31 @@ export class GameRoom {
     ws.addEventListener('error', scheduleDisconnect);
   }
   
+  maybeSignalReady() {
+    if (!this.hostClientId) return;
+    const host = this.clients.get(this.hostClientId);
+    if (!host || host.readyState !== WebSocket.OPEN) return;
+    const guestEntry = [...this.clients.entries()].find(([id, socket]) =>
+      id !== this.hostClientId && socket.readyState === WebSocket.OPEN);
+    if (!guestEntry) return;
+
+    const [guestClientId] = guestEntry;
+    const hostConnectionId = this.connectionIds.get(this.hostClientId);
+    const guestConnectionId = this.connectionIds.get(guestClientId);
+    if (!hostConnectionId || !guestConnectionId) return;
+
+    const pairKey = [this.hostClientId, hostConnectionId, guestClientId, guestConnectionId].join(':');
+    if (this.readyPairKey === pairKey) return;
+    this.readyPairKey = pairKey;
+
+    // sender 必须是 guest：host 通过 ready 获得对端身份，guest 忽略自己的身份。
+    this.broadcast(JSON.stringify({
+      type: 'ready',
+      senderClientId: guestClientId,
+      senderConnectionId: guestConnectionId,
+    }));
+  }
+
   // 广播消息给所有客户端（可选排除发送者）
   broadcast(message, exclude = null) {
     for (const client of this.clients.values()) {

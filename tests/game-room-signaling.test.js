@@ -98,7 +98,7 @@ test('end-room closes both peers and permanently rejects the old room', async ()
   host.message({ type: 'create' });
   guest.message({ type: 'join' });
 
-  host.message({ type: 'end-room' });
+  host.message({ type: 'end-room', winner: 'black', reason: 'timeout' });
   await new Promise((resolve) => setImmediate(resolve));
 
   assert.equal(await storage.get('roomEnded'), true);
@@ -109,10 +109,13 @@ test('end-room closes both peers and permanently rejects the old room', async ()
   assert.equal(host.closed, true);
   assert.equal(guest.closed, true);
   assert.ok(host.sent.some((message) => message.type === 'room-ended'));
-  assert.ok(guest.sent.some((message) => message.type === 'room-ended'));
+  const roomEnded = guest.sent.find((message) => message.type === 'room-ended');
+  assert.deepEqual({ winner: roomEnded?.winner, reason: roomEnded?.reason }, { winner: 'black', reason: 'timeout' });
 
+  // A fresh Durable Object instance must still reject the old room ID.
+  const restoredRoom = new GameRoom({ storage }, {});
   const lateClient = new FakeWebSocket();
-  await room.handleSession(lateClient, 'hh-guest-client_123', false);
+  await restoredRoom.handleSession(lateClient, 'hh-guest-client_123', false);
   assert.equal(lateClient.closed, true);
-  assert.equal(room.clients.size, 0);
+  assert.equal(restoredRoom.clients.size, 0);
 });

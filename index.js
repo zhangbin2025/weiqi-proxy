@@ -386,6 +386,7 @@ export class GameRoom {
     this.hostClientId = null; // 房间唯一创建方；客户端重连时保持不变
     this.guestClientId = null; // 房间唯一加入方
     this.readyPairKey = null;
+    this.roomEnded = false;
     this.lastActivity = Date.now();  // 最后活动时间
   }
   
@@ -398,7 +399,15 @@ export class GameRoom {
   
   async fetch(request) {
     const url = new URL(request.url);
-    
+
+    // 已结束的业务房间不可复活；Durable Object 重启后也从持久化标记恢复。
+    if (await this.state.storage.get('roomEnded')) {
+      this.roomEnded = true;
+      if (request.headers.get('Upgrade') === 'websocket') {
+        return roomJson({ error: 'Room has ended', code: 'ROOM_ENDED' }, 410);
+      }
+    }
+
     // WebSocket 升级请求
     const upgradeHeader = request.headers.get('Upgrade');
     if (upgradeHeader && upgradeHeader === 'websocket') {
@@ -534,6 +543,11 @@ export class GameRoom {
   }
   
   async handleSession(ws, requestedClientId, resumeSession = true) {
+    if (this.roomEnded || await this.state.storage.get('roomEnded')) {
+      this.roomEnded = true;
+      try { ws.close(4410, 'Room ended'); } catch { /* 已关闭 */ }
+      return;
+    }
     ws.accept();
     const hasStableClientId = typeof requestedClientId === 'string'
       && /^[a-zA-Z0-9_-]{8,80}$/.test(requestedClientId);
@@ -623,6 +637,12 @@ export class GameRoom {
           return;
         }
 
+        // HH 对局结束时销毁整个业务房间，而不仅仅释放当前客户端名额。
+        if (data.type === 'end-room') {
+          this.endRoom(ws).catch((error) => console.error('[GameRoom] end-room failed', error));
+          return;
+        }
+
         // 显式离开立即通知对端；只有带稳定 clientId 的小程序会话使用恢复宽限期。
         if (data.type === 'leave') {
           if (this.clients.get(clientId) === ws) {
@@ -685,6 +705,32 @@ export class GameRoom {
     ws.addEventListener('error', scheduleDisconnect);
   }
   
+  async endRoom(sender) {
+    if (this.roomEnded) return;
+    this.roomEnded = true;
+    // 先持久化终态，再关闭连接，防止客户端在关闭竞态中重新创建同一房间。
+    await this.state.storage.put('roomEnded', true);
+    for (const timer of this.disconnectTimers.values()) clearTimeout(timer);
+    this.disconnectTimers.clear();
+
+    const clients = [...this.clients.values()];
+    this.clients.clear();
+    this.connectionIds.clear();
+    this.hostClientId = null;
+    this.guestClientId = null;
+    this.readyPairKey = null;
+    this.lastActivity = Date.now();
+
+    for (const client of clients) {
+      try {
+        if (client.readyState === WebSocket.OPEN) {
+          client.send(JSON.stringify({ type: 'room-ended' }));
+        }
+        client.close(4410, 'Room ended');
+      } catch { /* 连接可能已经关闭 */ }
+    }
+  }
+
   rejectSession(ws, clientId, connectionId, responseType, code, message) {
     ws.send(JSON.stringify({ type: responseType, code, message }));
     // 给客户端留出显示错误并主动 leave 的时间，再释放连接槽位。

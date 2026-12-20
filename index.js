@@ -639,7 +639,7 @@ export class GameRoom {
 
         // HH 对局结束时销毁整个业务房间，而不仅仅释放当前客户端名额。
         if (data.type === 'end-room') {
-          this.endRoom(ws, data).catch((error) => console.error('[GameRoom] end-room failed', error));
+          this.endRoom(data).catch((error) => console.error('[GameRoom] end-room failed', error));
           return;
         }
 
@@ -705,7 +705,7 @@ export class GameRoom {
     ws.addEventListener('error', scheduleDisconnect);
   }
   
-  async endRoom(sender, result = {}) {
+  async endRoom(result = {}) {
     if (this.roomEnded) return;
     this.roomEnded = true;
     // 先持久化终态，再关闭连接，防止客户端在关闭竞态中重新创建同一房间。

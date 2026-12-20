@@ -494,7 +494,7 @@ export class GameRoom {
     if (this.guestClientId === clientId) this.guestClientId = null;
     this.readyPairKey = null;
     this.lastActivity = Date.now();
-    this.broadcast(JSON.stringify({ type: 'disconnected', clientId, connectionId, clients: this.clients.size }), ws);
+    this.broadcast(JSON.stringify({ type: 'disconnected', clientId, connectionId, clients: this.clients.size, intentional: true }), ws);
     try { ws.close(1000, 'Client left'); } catch { /* 连接可能已经关闭 */ }
     return roomJson({ released: true });
   }
@@ -702,7 +702,7 @@ export class GameRoom {
             const timer = this.disconnectTimers.get(clientId);
             if (timer) clearTimeout(timer);
             this.disconnectTimers.delete(clientId);
-            this.broadcast(JSON.stringify({ type: 'disconnected', clientId, connectionId, clients: this.clients.size }), ws);
+            this.broadcast(JSON.stringify({ type: 'disconnected', clientId, connectionId, clients: this.clients.size, intentional: true }), ws);
           }
           return;
         }
@@ -715,7 +715,7 @@ export class GameRoom {
       }
     });
     
-    const releaseClient = () => {
+    const releaseClient = (intentional = false) => {
       const existing = this.disconnectTimers.get(clientId);
       if (existing) clearTimeout(existing);
       this.disconnectTimers.delete(clientId);
@@ -726,7 +726,7 @@ export class GameRoom {
       this.readyPairKey = null;
       this.lastActivity = Date.now();
       this.broadcast(JSON.stringify({
-        type: 'disconnected', clientId, connectionId, clients: this.clients.size,
+        type: 'disconnected', clientId, connectionId, clients: this.clients.size, intentional,
       }));
     };
 

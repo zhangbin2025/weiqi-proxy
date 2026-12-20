@@ -73,8 +73,11 @@ test('resume=1 retains the logical client for 60 seconds, then releases its role
   globalThis.WebSocket = FakeWebSocket;
   const { room } = createRoom();
   const socket = new FakeWebSocket();
+  const guest = new FakeWebSocket();
   await room.handleSession(socket, 'miniapp-client-stable_123', true);
+  await room.handleSession(guest, 'miniapp-guest-client_123', true);
   socket.message({ type: 'create' });
+  guest.message({ type: 'join' });
   socket.close(4001);
 
   assert.equal(room.clients.get('miniapp-client-stable_123'), socket);
@@ -85,6 +88,8 @@ test('resume=1 retains the logical client for 60 seconds, then releases its role
   assert.equal(room.clients.has('miniapp-client-stable_123'), false);
   assert.equal(room.hostClientId, null);
   assert.equal(room.disconnectTimers.has('miniapp-client-stable_123'), false);
+  assert.ok(guest.sent.some((message) => message.type === 'disconnected'
+    && message.clientId === 'miniapp-client-stable_123' && message.intentional === false));
 });
 
 

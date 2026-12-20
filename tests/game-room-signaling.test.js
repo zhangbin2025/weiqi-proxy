@@ -102,6 +102,39 @@ test('intentional close releases a resumable mini-app seat immediately', async (
   assert.equal(room.disconnectTimers.has('miniapp-client-stable_456'), false);
 });
 
+test('page-exit beacon releases only the exact active connection', async () => {
+  globalThis.WebSocket = FakeWebSocket;
+  const { room } = createRoom();
+  const host = new FakeWebSocket();
+  const guest = new FakeWebSocket();
+  await room.handleSession(host, 'miniapp-host-client_123', true);
+  await room.handleSession(guest, 'miniapp-guest-client_123', true);
+  host.message({ type: 'create' });
+  guest.message({ type: 'join' });
+
+  const hostId = 'miniapp-host-client_123';
+  const hostConnectionId = room.connectionIds.get(hostId);
+  assert.ok(hostConnectionId);
+
+  const staleResponse = await room.fetch(new Request('https://room.test/rooms/ROOM/leave', {
+    method: 'POST',
+    body: JSON.stringify({ clientId: hostId, connectionId: 'stale-connection-id' }),
+  }));
+  assert.deepEqual(await staleResponse.json(), { released: false });
+  assert.equal(room.clients.get(hostId), host);
+
+  const response = await room.fetch(new Request('https://room.test/rooms/ROOM/leave', {
+    method: 'POST',
+    body: JSON.stringify({ clientId: hostId, connectionId: hostConnectionId }),
+  }));
+  assert.deepEqual(await response.json(), { released: true });
+  assert.equal(room.clients.has(hostId), false);
+  assert.equal(room.hostClientId, null);
+  assert.equal(host.closed, true);
+  assert.ok(guest.sent.some((message) => message.type === 'disconnected'
+    && message.clientId === hostId && message.connectionId === hostConnectionId));
+});
+
 test('end-room closes both peers and permanently rejects the old room', async () => {
   globalThis.WebSocket = FakeWebSocket;
   const { room, storage } = createRoom();

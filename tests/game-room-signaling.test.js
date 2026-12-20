@@ -65,7 +65,8 @@ test('resume=0 keeps stable identity and stale socket events cannot remove its r
   assert.equal(room.hostClientId, null);
 });
 
-test('resume=1 retains the logical client and starts the disconnect grace period', async () => {
+test('resume=1 retains the logical client for 60 seconds, then releases its role', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   globalThis.WebSocket = FakeWebSocket;
   const room = createRoom();
   const socket = new FakeWebSocket();
@@ -76,8 +77,9 @@ test('resume=1 retains the logical client and starts the disconnect grace period
   assert.equal(room.clients.get('miniapp-client-stable_123'), socket);
   assert.equal(room.hostClientId, 'miniapp-client-stable_123');
 
-  const timer = room.disconnectTimers.get('miniapp-client-stable_123');
-  assert.ok(timer);
-  clearTimeout(timer);
-  room.disconnectTimers.clear();
+  t.mock.timers.tick(60_000);
+
+  assert.equal(room.clients.has('miniapp-client-stable_123'), false);
+  assert.equal(room.hostClientId, null);
+  assert.equal(room.disconnectTimers.has('miniapp-client-stable_123'), false);
 });

@@ -22,6 +22,17 @@ export default {
       return await handleWebSocketSignal(request, env);
     }
 
+    // 页面卸载时的可靠离房通知：通过 keepalive/sendBeacon 释放指定连接。
+    const roomLeaveMatch = pathname.match(/^\/rooms\/([^/]+)\/leave$/);
+    if (roomLeaveMatch) {
+      let roomId;
+      try { roomId = decodeURIComponent(roomLeaveMatch[1]); }
+      catch { return jsonError('Invalid room id', 400); }
+      if (!roomId) return jsonError('Missing room id', 400);
+      const id = env.ROOM.idFromName(roomId);
+      return env.ROOM.get(id).fetch(request);
+    }
+
     // 持久化房间状态接口：/rooms/:roomId/state
     const roomStateMatch = pathname.match(/^\/rooms\/([^/]+)\/state$/);
     if (roomStateMatch) {
@@ -408,6 +419,12 @@ export class GameRoom {
       }
     }
 
+    // pagehide/unload 阶段使用的幂等离房接口。connectionId 是服务端签发的
+    // 当前 socket 凭据；旧页面的 beacon 不得释放已经被新连接替换的席位。
+    if (/^\/rooms\/[^/]+\/leave$/.test(url.pathname)) {
+      return this.handleLeaveBeacon(request);
+    }
+
     // WebSocket 升级请求
     const upgradeHeader = request.headers.get('Upgrade');
     if (upgradeHeader && upgradeHeader === 'websocket') {
@@ -449,6 +466,37 @@ export class GameRoom {
     }
 
     return new Response('Not Found', { status: 404 });
+  }
+
+  async handleLeaveBeacon(request) {
+    if (request.method !== 'POST') return roomJson({ error: 'Method not allowed' }, 405, { Allow: 'POST' });
+    let payload;
+    try { payload = JSON.parse(await request.text()); }
+    catch { return roomJson({ error: 'Invalid leave payload' }, 400); }
+    const clientId = payload?.clientId;
+    const connectionId = payload?.connectionId;
+    if (typeof clientId !== 'string' || !/^[a-zA-Z0-9_-]{8,80}$/.test(clientId)
+      || typeof connectionId !== 'string' || !/^[a-zA-Z0-9_-]{8,80}$/.test(connectionId)) {
+      return roomJson({ error: 'Invalid client or connection ID' }, 400);
+    }
+
+    const ws = this.clients.get(clientId);
+    if (!ws || this.connectionIds.get(clientId) !== connectionId) {
+      return roomJson({ released: false });
+    }
+
+    const timer = this.disconnectTimers.get(clientId);
+    if (timer) clearTimeout(timer);
+    this.disconnectTimers.delete(clientId);
+    this.clients.delete(clientId);
+    this.connectionIds.delete(clientId);
+    if (this.hostClientId === clientId) this.hostClientId = null;
+    if (this.guestClientId === clientId) this.guestClientId = null;
+    this.readyPairKey = null;
+    this.lastActivity = Date.now();
+    this.broadcast(JSON.stringify({ type: 'disconnected', clientId, connectionId, clients: this.clients.size }), ws);
+    try { ws.close(1000, 'Client left'); } catch { /* 连接可能已经关闭 */ }
+    return roomJson({ released: true });
   }
 
   async handleRoomState(request) {

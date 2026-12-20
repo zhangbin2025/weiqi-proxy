@@ -736,7 +736,7 @@ export class GameRoom {
       // 正常关闭代表客户端主动退出（例如页面导航）；立即释放房间席位。
       // 异常断线仍保留恢复窗口，避免把短暂网络波动当作主动离开。
       if (intentional || !supportsResume) {
-        releaseClient();
+        releaseClient(intentional);
         return;
       }
       const existing = this.disconnectTimers.get(clientId);

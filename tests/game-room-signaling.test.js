@@ -19,10 +19,10 @@ class FakeWebSocket {
   emit(type, event = {}) {
     for (const callback of this.listeners.get(type) ?? []) callback(event);
   }
-  close() {
+  close(code = 1000) {
     this.closed = true;
     this.readyState = 3;
-    this.emit('close');
+    this.emit('close', { code });
   }
   message(data) {
     this.emit('message', { data: JSON.stringify(data) });
@@ -75,7 +75,7 @@ test('resume=1 retains the logical client for 60 seconds, then releases its role
   const socket = new FakeWebSocket();
   await room.handleSession(socket, 'miniapp-client-stable_123', true);
   socket.message({ type: 'create' });
-  socket.close();
+  socket.close(4001);
 
   assert.equal(room.clients.get('miniapp-client-stable_123'), socket);
   assert.equal(room.hostClientId, 'miniapp-client-stable_123');
@@ -87,6 +87,20 @@ test('resume=1 retains the logical client for 60 seconds, then releases its role
   assert.equal(room.disconnectTimers.has('miniapp-client-stable_123'), false);
 });
 
+
+test('intentional close releases a resumable mini-app seat immediately', async () => {
+  globalThis.WebSocket = FakeWebSocket;
+  const { room } = createRoom();
+  const socket = new FakeWebSocket();
+  await room.handleSession(socket, 'miniapp-client-stable_456', true);
+  socket.message({ type: 'create' });
+
+  socket.close(1000);
+
+  assert.equal(room.clients.has('miniapp-client-stable_456'), false);
+  assert.equal(room.hostClientId, null);
+  assert.equal(room.disconnectTimers.has('miniapp-client-stable_456'), false);
+});
 
 test('end-room closes both peers and permanently rejects the old room', async () => {
   globalThis.WebSocket = FakeWebSocket;

@@ -119,3 +119,22 @@ test('end-room closes both peers and permanently rejects the old room', async ()
   assert.equal(lateClient.closed, true);
   assert.equal(restoredRoom.clients.size, 0);
 });
+
+
+test('legacy HH sessions notify the peer immediately when a socket closes', async () => {
+  globalThis.WebSocket = FakeWebSocket;
+  const { room } = createRoom();
+  const host = new FakeWebSocket();
+  const guest = new FakeWebSocket();
+  await room.handleSession(host, null, false);
+  await room.handleSession(guest, null, false);
+  host.message({ type: 'create' });
+  guest.message({ type: 'join' });
+  const hostId = room.hostClientId;
+
+  host.close();
+
+  assert.equal(room.clients.has(hostId), false);
+  assert.equal(room.hostClientId, null);
+  assert.ok(guest.sent.some((message) => message.type === 'disconnected'));
+});

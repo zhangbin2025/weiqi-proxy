@@ -416,7 +416,7 @@ export class GameRoom {
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
 
-      await this.handleSession(server, requestedClientId);
+      await this.handleSession(server, requestedClientId, resumeSession);
       
       return new Response(null, {
         status: 101,
@@ -533,11 +533,11 @@ export class GameRoom {
     });
   }
   
-  async handleSession(ws, requestedClientId) {
+  async handleSession(ws, requestedClientId, resumeSession = true) {
     ws.accept();
     const supportsResume = typeof requestedClientId === 'string'
       && /^[a-zA-Z0-9_-]{8,80}$/.test(requestedClientId)
-      && new URL(ws.url).searchParams.get('resume') !== '0';
+      && resumeSession;
     const clientId = supportsResume ? requestedClientId : crypto.randomUUID();
     const connectionId = crypto.randomUUID();
 

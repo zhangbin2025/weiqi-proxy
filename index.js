@@ -659,6 +659,7 @@ export class GameRoom {
         this.clients.delete(clientId);
         this.connectionIds.delete(clientId);
         if (this.hostClientId === clientId) this.hostClientId = null;
+        if (this.guestClientId === clientId) this.guestClientId = null;
         this.readyPairKey = null;
         this.lastActivity = Date.now();
         this.broadcast(JSON.stringify({
